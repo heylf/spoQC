@@ -107,6 +107,8 @@ from spoqc import __version__
               Please read the documentation to understand what this does before you set it.
               """
               )
+@click.option("--unsup_clust_for_analysis", required=False, is_flag=True,
+              help="""Activate unsupervised clsutering for the final analysis.""")
 
 # Testing options
 @click.option("--dev_test", required=False, is_flag=True,

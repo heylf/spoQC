@@ -2,10 +2,9 @@
 
 # 0.1.1
 
-### `Dependencies`
-- `pyproject.toml` dependencies are now compatible ranges (`>=tested,<next major`, `<next minor` for 0.x packages) instead of exact `==` pins, so spoQC can be installed next to other packages. The exact tested environment stays pinned in `requirements.txt`.
-- `requirements.txt` (used by the Dockerfile) now only pins the runtime dependencies of spoQC. GPU/CUDA, torch, napari/Qt, squidpy and other development-only packages (~4 GB) moved to `requirements-dev.txt`.
-- `scikit-misc` is now a declared dependency, it is required by scanpy's `highly_variable_genes(flavor="seurat_v3")` but was only installed by chance.
+### `Added`
+
+- New option `--unsup_clust_for_analysis` to turn on/off the unsupervised clustering for the step `analysis_overview`.
 
 ### `Fixed`
 - Markov random field (loopy belief propagation): incoming messages were read from the wrong direction slot (e.g. the upper neighbour's UP message instead of its DOWN message), so a pixel's own message was never excluded. Affects all smoothed HQCR/HQPR/HQTR masks.
@@ -30,12 +29,18 @@
 - Bug for annotation cell types count: `spoqc/metrics/hqcr/doublet_score.py:261 is inverted (== None)`. Fix: is not None.
 - Bug for reading in masks during cluster analysis for hqcr. Changes to function `read_sdata_parquet_tmp_files`
 
-### `Removed`
-- Unused MRF variants `hqr/markov_random_field.py` and `hqr/markov_random_field_zarr.py`
+### `Dependencies`
+- `pyproject.toml` dependencies are now compatible ranges (`>=tested,<next major`, `<next minor` for 0.x packages) instead of exact `==` pins, so spoQC can be installed next to other packages. The exact tested environment stays pinned in `requirements.txt`.
+- `requirements.txt` (used by the Dockerfile) now only pins the runtime dependencies of spoQC. GPU/CUDA, torch, napari/Qt, squidpy and other development-only packages (~4 GB) moved to `requirements-dev.txt`.
+- `scikit-misc` is now a declared dependency, it is required by scanpy's `highly_variable_genes(flavor="seurat_v3")` but was only installed by chance.
 
 ### `Deprecated`
 - Changing threshold for negative probes counts to `t=2`.
 - Setting `--doublet_prior_std` default to `None`. It is now estimated.
+- Removed unsupervised cluster labels from funky heatmap.
+
+### `Removed`
+- Unused MRF variants `hqr/markov_random_field.py` and `hqr/markov_random_field_zarr.py`
 
 # 0.1.0
 

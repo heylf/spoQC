@@ -11,21 +11,37 @@ import plotly.graph_objects as go
 from funkyheatmappy import funky_heatmap
 from IPython.display import Image, display
 
-def plot_funkyheatmap(rna, figure_path, cell_metrices):
+# Width of the cluster label column, in funkyheatmap units (1 unit = 1 row height), scaled by the longest label
+LABEL_CHAR_WIDTH = 0.3  # width units per label character (texts are drawn at fontsize 12)
+LABEL_MIN_WIDTH = 2
+
+def _cluster_median(col, rna, clusters):
+    return rna.obs[col].groupby(clusters, observed=True).median()
+
+
+def plot_funkyheatmap(rna, figure_path, cell_metrices, cellcluster='leiden'):
     ####################################################################################################################
     # Setup
     ####################################################################################################################
-    ids = list(set(rna.obs['leiden']))
-    ids = [int(x) for x in ids]
-    ids.sort()
-    ids = [str(x) for x in ids]
+    # Cluster labels as strings so categorical/int/str obs columns all group and join consistently
+    clusters = rna.obs[cellcluster].astype(str)
+
+    # Numeric labels sort numerically and come first; any other labels sort alphabetically
+    ids = sorted(
+        clusters.unique(),
+        key=lambda x: (0, int(x), "") if x.isdigit() else (1, 0, x),
+    )
+
+    # Scale the label column with the longest cluster / cell type name so long names don't overlap the next column
+    max_label_len = max((len(x) for x in ids), default=1)
+    label_width = max(LABEL_MIN_WIDTH, max_label_len * LABEL_CHAR_WIDTH + 0.5)
 
     # Initial funkyheamap variable
     funky_heatmap_df = pd.DataFrame({'id': ids})
     funky_heatmap_df.index = ids
     column_lists = [
     ["id", "group", "name", "geom", "options", "palette"],
-    ["id", np.nan, "leiden cluster", "text", {"ha": 0, "width": 2}, np.nan],
+    ["id", np.nan, f"{cellcluster} cluster", "text", {"ha": 0, "width": label_width}, np.nan],
     ]
 
     # Add beliefs
@@ -36,12 +52,12 @@ def plot_funkyheatmap(rna, figure_path, cell_metrices):
     cols.append('hqtr_beliefs')
     
     for col in cols:
-        funky_heatmap_df = funky_heatmap_df.join(rna.obs.groupby('leiden')[col].median(), how='left')
+        funky_heatmap_df = funky_heatmap_df.join(_cluster_median(col, rna, clusters), how='left')
         column_lists.append([col, "beliefs", col, "bar", {"width": 2, "legend": False, "scale": False}, "beliefs"])
 
     # Add cell metrics ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     for col in cell_metrices:
-        funky_heatmap_df = funky_heatmap_df.join(rna.obs.groupby('leiden')[col].median(), how='left')
+        funky_heatmap_df = funky_heatmap_df.join(_cluster_median(col, rna, clusters), how='left')
         if col == 'log10p1_convexhull_outside_trnascripts':
             column_lists.append([col, "hqcr", 'log10p1_ch_uRNAs', "circle", {"width": 1, "legend": False}, "hqcr"])
         else:
@@ -56,7 +72,7 @@ def plot_funkyheatmap(rna, figure_path, cell_metrices):
                     pixel_metrices_s.append(col)
 
     for col in pixel_metrices_s:
-        funky_heatmap_df = funky_heatmap_df.join(rna.obs.groupby('leiden')[col].median(), how='left')
+        funky_heatmap_df = funky_heatmap_df.join(_cluster_median(col, rna, clusters), how='left')
         column_lists.append([col, "hqpr_s", col, "circle", {"width": 1, "legend": False}, "hqpr_s"])
 
     pixel_metrices_as = []
@@ -67,7 +83,7 @@ def plot_funkyheatmap(rna, figure_path, cell_metrices):
                     pixel_metrices_as.append(col)
 
     for col in pixel_metrices_as:
-        funky_heatmap_df = funky_heatmap_df.join(rna.obs.groupby('leiden')[col].median(), how='left')
+        funky_heatmap_df = funky_heatmap_df.join(_cluster_median(col, rna, clusters), how='left')
         column_lists.append([col, "hqpr_as", col, "circle", {"width": 1, "legend": False}, "hqpr_as"])
 
     pixel_metrices_others = []
@@ -78,25 +94,25 @@ def plot_funkyheatmap(rna, figure_path, cell_metrices):
                     pixel_metrices_others.append(col)
 
     for col in pixel_metrices_others:
-        funky_heatmap_df = funky_heatmap_df.join(rna.obs.groupby('leiden')[col].median(), how='left')
+        funky_heatmap_df = funky_heatmap_df.join(_cluster_median(col, rna, clusters), how='left')
         column_lists.append([col, "hqpr_others", col, "circle", {"width": 1, "legend": False}, "hqpr_others"])
 
     # Add transcripts metrics ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     for col in ['edge_strength_hqtr', 'energy_hqtr', 'relevance_hqtr', 'entropy_hqtr']:
-        funky_heatmap_df = funky_heatmap_df.join(rna.obs.groupby('leiden')[col].median(), how='left')
+        funky_heatmap_df = funky_heatmap_df.join(_cluster_median(col, rna, clusters), how='left')
         column_lists.append([col, "hqtr_s", col, "circle", {"width": 1, "legend": False}, "hqtr_s"])
 
     for col in ['homogeneity_hqtr', 'uniformity_hqtr']:
-        funky_heatmap_df = funky_heatmap_df.join(rna.obs.groupby('leiden')[col].median(), how='left')
+        funky_heatmap_df = funky_heatmap_df.join(_cluster_median(col, rna, clusters), how='left')
         column_lists.append([col, "hqtr_as", col, "circle", {"width": 1, "legend": False}, "hqtr_as"])
 
     for col in ['hqtr_intensity', 'hqtr_ac_density', 'hqtr_qv_density']:
-        funky_heatmap_df = funky_heatmap_df.join(rna.obs.groupby('leiden')[col].median(), how='left')
+        funky_heatmap_df = funky_heatmap_df.join(_cluster_median(col, rna, clusters), how='left')
         column_lists.append([col, "hqtr_others", col, "circle", {"width": 1, "legend": False}, "hqtr_others"])
 
     # Create column info ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-    # funkyheatmappy min-max scales each column's value/size/color via. A metric that's identical across every leiden 
+    # funkyheatmappy min-max scales each column's value/size/color via. A metric that's identical across every
     # cluster (e.g. all-NaN after groupby, or genuinely constant) makes that 0/0 = NaN, giving every circle/bar a NaN 
     # size and crashing matplotlib's bbox_inches='tight' computation at savefig time. Keep such columns in the plot but
     # disable their per-column min-max scaling and substitute a fixed neutral value, since the real (constant) value 

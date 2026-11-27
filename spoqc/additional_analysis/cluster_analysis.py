@@ -22,6 +22,11 @@ from .. import helperfuncs
 from . import analysis_funcs
 from . import funkyheatmap
 
+def _cluster_sort_key(x):
+    # Numeric labels (e.g. leiden) sort numerically and come first; others (e.g. cell types) alphabetically
+    x = str(x)
+    return (0, int(x), "") if x.isdigit() else (1, 0, x)
+
 def celltype_cluster_analysis(
         sdata,
         base_figure_path,
@@ -42,12 +47,16 @@ def celltype_cluster_analysis(
         *,
         just_filtering=False,
         html=False,
+        unsup_clustering=False,
     ):
 
     timer = helperfuncs.Timer()
     np.random.seed(seed)
 
-    umap_cats = []
+    annotation_key = annotation.annotation_key
+
+    # Annotation should always be analysed
+    umap_cats = [annotation_key]
 
     print("[NOTE] Load cell data")
     timer.start()
@@ -64,7 +73,6 @@ def celltype_cluster_analysis(
     figure_path = f'{base_figure_path}/analysis/{subdir}'
     rna = sdata['table']
     rna.X = rna.layers['normlog']
-    annotation_key = annotation.annotation_key
 
     ####################################################################################################################
     # Subsetting data for different analyses
@@ -88,9 +96,11 @@ def celltype_cluster_analysis(
         return 0
 
     ####################################################################################################################
-    # Madatory steps
+    # Mandatory stuff
     ####################################################################################################################
-    print("[NOTE] Mandatory steps")
+
+    # Neighbours and UMAP are always needed (UMAP plots), independent of leiden clustering
+    print("[NOTE] Compute neighbours and UMAP")
     timer.start()
 
     nn = 20
@@ -104,44 +114,57 @@ def celltype_cluster_analysis(
     sc.tl.umap(rna, min_dist=0.1, spread=1.2, random_state=seed)
     timer.stop()
 
-    ####################################################################################################################    
-    # Testing for resolution
     ####################################################################################################################
-    print("[NOTE] Find resolution")
-    timer.start()
+    # Unsupervised clustering
+    ####################################################################################################################
+    check_clustering_col = annotation_key
 
-    res_file_name = f"{figure_path}/res.txt"
-    win_res = -1
-    if ( not os.path.exists(res_file_name) ):
-        if ( subdir == 'overview' ):
-            k = len(set(rna.obs[annotation_key])) + 3
-        else:
-            k=15
-            if ( rna.n_obs < 50 ):
-                k = 3
+    if unsup_clustering:
 
-        res = [0.2, 0.5, 1.0, 1.5]
-        win_res = analysis_funcs.find_resolution_coarse_to_fine(rna, k, res)
+        print("[NOTE] Perform unsupervised clustering for analysis")
 
-        res_file = open(f"{figure_path}/res.txt", "w")
-        res_file.write(f"{win_res}\nIs the winning leiden resolution\n")
-        res_file.close()
-    else:
-        res_file = open(f"{figure_path}/res.txt", "r")
-        win_res = float(res_file.readline().strip("\n"))
-
-    # Pick the correct solution after you have inspected the testing plots.
-    sc.tl.leiden(rna, resolution=win_res, key_added='leiden', random_state=seed)
-    timer.stop()
-
-    if ( ( len(set(rna.obs['leiden'])) > 30 ) and ( not os.path.exists(res_file_name) ) ):
-        print("[NOTE] Resolution was too far off. Doing further optimization")
+        ##########################
+        # Testing for resolution #
+        ##########################
+        print("[NOTE] Find resolution")
         timer.start()
-        rna.obs.drop(columns=['leiden'], inplace=True)
-        res = [0.001, 0.01, 0.1]
-        win_res = analysis_funcs.find_resolution_coarse_to_fine(rna, k, res)
+
+        res_file_name = f"{figure_path}/res.txt"
+        win_res = -1
+        res_from_file = os.path.exists(res_file_name)
+        if ( not res_from_file ):
+            if ( subdir == 'overview' ):
+                k = len(set(rna.obs[annotation_key])) + 3
+            else:
+                k=15
+                if ( rna.n_obs < 50 ):
+                    k = 3
+
+            res = [0.2, 0.5, 1.0, 1.5]
+            win_res = analysis_funcs.find_resolution_coarse_to_fine(rna, k, res)
+
+            res_file = open(f"{figure_path}/res.txt", "w")
+            res_file.write(f"{win_res}\nIs the winning leiden resolution\n")
+            res_file.close()
+        else:
+            res_file = open(f"{figure_path}/res.txt", "r")
+            win_res = float(res_file.readline().strip("\n"))
+
+        # Pick the correct solution after you have inspected the testing plots.
         sc.tl.leiden(rna, resolution=win_res, key_added='leiden', random_state=seed)
         timer.stop()
+
+        if ( ( len(set(rna.obs['leiden'])) > 30 ) and ( not res_from_file ) ):
+            print("[NOTE] Resolution was too far off. Doing further optimization")
+            timer.start()
+            rna.obs.drop(columns=['leiden'], inplace=True)
+            res = [0.001, 0.01, 0.1]
+            win_res = analysis_funcs.find_resolution_coarse_to_fine(rna, k, res)
+            sc.tl.leiden(rna, resolution=win_res, key_added='leiden', random_state=seed)
+            timer.stop()
+
+        check_clustering_col = 'leiden'
+        umap_cats.extend([check_clustering_col]) 
 
     ####################################################################################################################
     # Do the actual analysis
@@ -168,9 +191,6 @@ def celltype_cluster_analysis(
         for col in add_cols:
             rna.obs[col] = np.array(sdata['table'].obs.loc[rna.obs.index, col])
 
-    # Add general stuff to check
-    umap_cats.extend([annotation_key, 'leiden'])
-
     X = rna.obsm["X_umap"]
 
     finite = np.isfinite(X).all(axis=1)
@@ -184,15 +204,13 @@ def celltype_cluster_analysis(
     yrange = [ymin - pad_y, ymax + pad_y]
 
     cluster_centroid_coords = []
-    clusters = list(set(rna.obs['leiden']))
-    clusters.sort()
-    for cluster in clusters:
-        centroid_coords = [np.mean(X[rna.obs['leiden'] == cluster,0]), np.mean(X[rna.obs['leiden'] == cluster,1])]
-        cluster_centroid_coords.append(centroid_coords) 
-    cluster_centroid_coords = np.array(cluster_centroid_coords)
+    clusters = sorted(set(rna.obs[check_clustering_col]), key=_cluster_sort_key)
 
-    leiden_clusters = list(set(rna.obs['leiden']))
-    leiden_colors = helperfuncs.generate_distinct_colors(len(leiden_clusters))
+    for cluster in clusters:
+            centroid_coords = [np.mean(X[rna.obs[check_clustering_col] == cluster,0]),
+                               np.mean(X[rna.obs[check_clustering_col] == cluster,1])]
+            cluster_centroid_coords.append(centroid_coords) 
+    cluster_centroid_coords = np.array(cluster_centroid_coords)
 
     ####################################################################################################################
     # lots of plots
@@ -201,35 +219,34 @@ def celltype_cluster_analysis(
     if ( not just_filtering ):
 
         print("[NOTE] Generate spatial plots")
-        timer.start()
-        # Generate spatial plots for leiden clsuters
-        rna.obs['spatial_leiden_cluster'] = [True] * rna.n_obs
-        for c in leiden_clusters:
-            rna.obs['spatial_leiden_cluster'] = rna.obs['leiden'] == c
-            helperfuncs.plot_scatter(
-                rna,
-                figure_path,
-                f'leiden_cluster_{c}',
-                None,
-                'spatial_leiden_cluster',
-                ['lightblue', 'black'], 
-                f'leiden_cluster_{c}'
-            )
+
+        if unsup_clustering:
+            rna.obs['spatial_cluster'] = [True] * rna.n_obs
+            for c in list(set(rna.obs['leiden'])):
+                rna.obs['spatial_cluster'] = rna.obs['leiden'] == c
+                helperfuncs.plot_scatter(
+                    rna,
+                    figure_path,
+                    f'leiden_cluster_{c}',
+                    None,
+                    'spatial_cluster',
+                    ['lightblue', 'black'], 
+                    f'leiden_cluster_{c}'
+                )
 
         # Generate spatial plots for annotation clusters
-        rna.obs['spatial_leiden_cluster'] = [True] * rna.n_obs
+        rna.obs['spatial_cluster'] = [True] * rna.n_obs
         for c in list(set(rna.obs[annotation_key])):
-            rna.obs['spatial_leiden_cluster'] = rna.obs[annotation_key] == c
+            rna.obs['spatial_cluster'] = rna.obs[annotation_key] == c
             helperfuncs.plot_scatter(
                 rna,
                 figure_path,
                 f'annotation_{c}',
                 None,
-                'spatial_leiden_cluster',
+                'spatial_cluster',
                 ['lightblue', 'black'], 
                 f'annotation_{c}'
             )
-        timer.stop()
 
 
         print("[NOTE] Generate individual plots")
@@ -237,13 +254,10 @@ def celltype_cluster_analysis(
         celltype_colors = []
         for umap_cat in umap_cats:
 
-            # --- prepare labels/colors (your original logic) ---
             fig = None
-            col_color = 'leiden'
 
             if not is_numeric_dtype(rna.obs[umap_cat]) and umap_cat != 'leiden':
                 labels = None
-                col_color = umap_cat
                 if umap_cat == annotation_key and annotation:
                     labels = annotation.celltypes
                     labels.sort()
@@ -259,12 +273,13 @@ def celltype_cluster_analysis(
                     colors = annotation.colors
                 else:
                     colors = helperfuncs.generate_distinct_colors(len(labels))
-                
+            elif umap_cat == 'leiden':
+                labels = sorted((str(x) for x in set(rna.obs['leiden'])), key=_cluster_sort_key)
+                colors = helperfuncs.generate_distinct_colors(len(labels))
             else:
-                labels = [int(x) for x in list(set(rna.obs[col_color]))]
-                labels.sort()
-                labels = [str(x) for x in labels]
-                colors = leiden_colors
+                # numeric metric: labels/colors are not used for histograms/box/violin plots
+                labels = None
+                colors = None
 
             # Save color to use for later
             if ( umap_cat == annotation_key ):
@@ -314,25 +329,22 @@ def celltype_cluster_analysis(
                     if ( umap_cat == 'nuceli_count' ):
                         t = 1.0
 
-                    pct_umap_cat = [-1] * len(set(rna.obs['leiden']))
-                    leiden_cluster_list = []
-
-                    for g in rna.obs.groupby('leiden'):
-                        pct_umap_cat[int(g[0])] = (g[1][g[1][umap_cat] > t].size / g[1].size) * 100
-                        leiden_cluster_list.append(int(g[0]))
-
-                    df = pd.DataFrame({'leiden': leiden_cluster_list, f'pct': pct_umap_cat})
-                    df = df.sort_values('leiden').reset_index(drop=True)
-                    df['leiden'] = df['leiden'].astype(str)
+                    pct = (
+                        rna.obs[umap_cat]
+                        .groupby(rna.obs[check_clustering_col].astype(str), observed=True)
+                        .apply(lambda s: (s > t).mean() * 100)
+                    )
+                    order = sorted(pct.index, key=_cluster_sort_key)
+                    df = pd.DataFrame({check_clustering_col: order, 'pct': pct.loc[order].values})
 
                     fig_pct = px.bar(
                         df,
-                        x="leiden",
+                        x=check_clustering_col,
                         y="pct",
                         title=f"Percentage of cells having {umap_cat} > {t}"
                     )
                     fig_pct.update_yaxes(range=[0, 100])
-                    fig_pct.update_layout(xaxis_title="leiden cluster")
+                    fig_pct.update_layout(xaxis_title=f"{check_clustering_col} cluster")
 
                     if ( html ):
                         fig_pct.write_html(f"{figure_path}/barplot_pct_{umap_cat}.html")
@@ -343,7 +355,7 @@ def celltype_cluster_analysis(
 
                     # --- boxplots ---
                     boxplot_trace = go.Box(
-                        x=rna.obs['leiden'],
+                        x=rna.obs[check_clustering_col],
                         y=rna.obs[umap_cat]
                     )
 
@@ -352,7 +364,7 @@ def celltype_cluster_analysis(
                         xaxis=dict(
                             tickangle=-45,
                             tickfont=dict(size=18),
-                            title="leiden cluster"
+                            title=f"{check_clustering_col} cluster"
                         ),
                         yaxis=dict(
                             title=umap_cat,
@@ -364,7 +376,7 @@ def celltype_cluster_analysis(
 
                     layout.xaxis.update(
                         categoryorder='array',
-                        categoryarray=sorted(rna.obs['leiden'].unique(), key=int)
+                        categoryarray=sorted(rna.obs[check_clustering_col].unique(), key=_cluster_sort_key)
                     )
 
                     # Create the figure
@@ -380,7 +392,7 @@ def celltype_cluster_analysis(
 
                     # --- violin plots ---
                     violin_trace = go.Violin(
-                        x=rna.obs['leiden'],
+                        x=rna.obs[check_clustering_col],
                         y=rna.obs[umap_cat],
                         box_visible=True,        # show embedded boxplot
                         box=dict(fillcolor="white", line=dict(color="black")),
@@ -394,7 +406,7 @@ def celltype_cluster_analysis(
                         xaxis=dict(
                             tickangle=-45,
                             tickfont=dict(size=18),
-                            title="leiden cluster"
+                            title=f"{check_clustering_col} cluster"
                         ),
                         yaxis=dict(
                             title=umap_cat,
@@ -406,7 +418,7 @@ def celltype_cluster_analysis(
 
                     layout.xaxis.update(
                         categoryorder='array',
-                        categoryarray=sorted(rna.obs['leiden'].unique(), key=int)
+                        categoryarray=sorted(rna.obs[check_clustering_col].unique(), key=_cluster_sort_key)
                     )
 
                     # Create the figure
@@ -476,7 +488,11 @@ def celltype_cluster_analysis(
 
             if ( umap_cat in ['wdoublet', 'nucleus_free', 'border_cell'] ):
 
-                for x in ['leiden', annotation_key]:
+                check_elements = [annotation_key]
+                if unsup_clustering:
+                    check_elements = ['leiden', annotation_key]
+                
+                for x in check_elements:
 
                     bar_plot_pct = pd.DataFrame(
                         rna.obs
@@ -493,7 +509,7 @@ def celltype_cluster_analysis(
                         title=f"Percentage of cells classified as {umap_cat}"
                     )
                     fig_pct.update_yaxes(range=[0, 100])
-                    fig_pct.update_layout(xaxis_title="leiden cluster")
+                    fig_pct.update_layout(xaxis_title=f"{x} cluster")
 
                     if ( html ):
                         fig_pct.write_html(f"{figure_path}/barplot_pct_{umap_cat}_{x}.html")
@@ -502,89 +518,45 @@ def celltype_cluster_analysis(
         timer.stop()
 
         # --- cell composition plot -----
-        print("[NOTE] Generate cell type composition plot")
-        timer.start()
-        ctf_df = analysis_funcs.create_fraction_df('leiden', annotation_key, rna)
+        if unsup_clustering:
+            print("[NOTE] Generate cell type composition plot")
+            timer.start()
+            ctf_df = analysis_funcs.create_fraction_df('leiden', annotation_key, rna)
 
-        leiden_order = sorted(ctf_df["x"].unique(), key=lambda x: int(x))  # if leiden labels are numeric strings
-        label_order = sorted(ctf_df["label"].unique())
+            leiden_order = sorted(ctf_df["x"].unique(), key=lambda x: int(x))  # if leiden labels are numeric strings
+            label_order = sorted(ctf_df["label"].unique())
 
-        fig = px.bar(
-            ctf_df,
-            x="x",
-            y="fractions",
-            labels={"x": "leiden"},
-            color="label",
-            color_discrete_sequence=celltype_colors,
-            category_orders={
-                "x": leiden_order,      # x-axis order
-                "label": label_order,   # legend and stack order
-            },
-        )
+            fig = px.bar(
+                ctf_df,
+                x="x",
+                y="fractions",
+                labels={"x": "leiden"},
+                color="label",
+                color_discrete_sequence=celltype_colors,
+                category_orders={
+                    "x": leiden_order,      # x-axis order
+                    "label": label_order,   # legend and stack order
+                },
+            )
 
-        n_labels = len(set(ctf_df['label']))
-        n_x = len(set(ctf_df['x']))
-        fig.update_layout(
-            width=max(1000, n_x * 20),
-            height=max(600, n_labels * 30)
-        )
-        fig.update_xaxes(tickangle=-45)
-        fig.update_yaxes(range=[0, 1.0])
+            n_labels = len(set(ctf_df['label']))
+            n_x = len(set(ctf_df['x']))
+            fig.update_layout(
+                width=max(1000, n_x * 20),
+                height=max(600, n_labels * 30)
+            )
+            fig.update_xaxes(tickangle=-45)
+            fig.update_yaxes(range=[0, 1.0])
 
-        if ( html ):
-            fig.write_html(f"{figure_path}/fractions_celltype_leiden.html")
-        fig.write_image(f"{figure_path}/fractions_celltype_leiden.png", scale=3)
-        fig.write_image(f"{figure_path}/fractions_celltype_leiden.pdf", scale=3)
+            if ( html ):
+                fig.write_html(f"{figure_path}/fractions_celltype_leiden.html")
+            fig.write_image(f"{figure_path}/fractions_celltype_leiden.png", scale=3)
+            fig.write_image(f"{figure_path}/fractions_celltype_leiden.pdf", scale=3)
 
-        done_file = open(f"{figure_path}/done.txt", "w")
-        done_file.write("its done")
-        done_file.close()
-    timer.stop()
-    
-    ####################################################################################################################
-    # metadata
-    ####################################################################################################################
-    print("[NOTE] Generate metadata json files")
-    timer.start()
-
-    if ( not just_filtering ):
-
-        # Read in sdata.attrs (bounding boxes) and write it into the adata.uns as metadata
-        if ( subdir == 'overview' ):
-            hqr_metadata_dic = dict()
-            for modality in ['hqcr', 'hqpr', 'hqtr']:
-                metadata_file = ""
-
-                if ( modality == 'hqcr' ):
-                    metadata_path = f"{base_figure_path}/{modality}/hqcr_ident/"
-                    metadata_file = f"{metadata_path}/{modality}.json"
-                    if ( os.path.exists(metadata_file)):
-                        with open(metadata_file, "r") as f:
-                            metadata_json = json.load(f)
-                        hqr_metadata_dic['hqcr'] = metadata_json
-
-                if ( modality == 'hqpr' ):
-                    for staining in stainings:
-                        metadata_path = f"{base_figure_path}/{modality}/hqpr_bounding_box/{staining}/"
-                        metadata_file = f"{metadata_path}/{modality}s_{staining}.txt"
-                        if ( os.path.exists(metadata_file)):
-                            with open(metadata_file, "r") as f:
-                                content = f.read()
-                                metadata_list = ast.literal_eval(content)
-                            hqr_metadata_dic[f'{modality}_{staining}'] = metadata_list
-
-                if ( modality == 'hqtr' ):
-                    metadata_path = f"{base_figure_path}/{modality}/hqtr_bounding_box/"
-                    metadata_file = f"{metadata_path}/{modality}s.txt"
-                    if ( os.path.exists(metadata_file)):
-                        with open(metadata_file, "r") as f:
-                            content = f.read()
-                            metadata_list = ast.literal_eval(content)
-                        hqr_metadata_dic[f'{modality}'] = metadata_list
-
-            # Update instead of overwrite, else pca/umap/colors in uns are lost.
-            sdata['table'].uns.update(hqr_metadata_dic)
-    timer.stop()
+            done_file = open(f"{figure_path}/done.txt", "w")
+            done_file.write("its done")
+            done_file.close()
+            timer.stop()
 
     ####################################################################################################################
     # beliefs filtering plot
@@ -707,7 +679,7 @@ def celltype_cluster_analysis(
     ####################################################################################################################
     print("[NOTE] Generate funky heatmap")
     timer.start()
-    funkyheatmap.plot_funkyheatmap(rna, figure_path, cell_metrices)
+    funkyheatmap.plot_funkyheatmap(rna, figure_path, cell_metrices, cellcluster=check_clustering_col)
     timer.stop()
 
     ####################################################################################################################
@@ -759,32 +731,33 @@ def celltype_cluster_analysis(
         )
 
         # Then a fraction plot (like cell type fractions), x-axis = Leiden clusters, y=traffic light factions
-        ctf_leiden_tl = analysis_funcs.create_fraction_df(
-            'leiden',
-            'hqcr_traffic_light',
-            rna
-        )
-        leiden_order = sorted(ctf_leiden_tl['x'].unique(), key=int)
+        if unsup_clustering:
+            ctf_leiden_tl = analysis_funcs.create_fraction_df(
+                'leiden',
+                'hqcr_traffic_light',
+                rna
+            )
+            leiden_order = sorted(ctf_leiden_tl['x'].unique(), key=int)
 
-        fig = px.bar(
-            ctf_leiden_tl,
-            x="x",
-            y="fractions",
-            labels={"x": "leiden"},
-            color="label",
-            color_discrete_map=traffic_light_colors,
-            category_orders={
-                "x": leiden_order,
-                "label": present_categories,
-            },
-        )
-        fig.update_xaxes(tickangle=-45)
-        fig.update_yaxes(range=[0, 1.0])
+            fig = px.bar(
+                ctf_leiden_tl,
+                x="x",
+                y="fractions",
+                labels={"x": "leiden"},
+                color="label",
+                color_discrete_map=traffic_light_colors,
+                category_orders={
+                    "x": leiden_order,
+                    "label": present_categories,
+                },
+            )
+            fig.update_xaxes(tickangle=-45)
+            fig.update_yaxes(range=[0, 1.0])
 
-        if ( html ):
-            fig.write_html(f"{figure_path}/fractions_traffic_light_leiden.html")
-        fig.write_image(f"{figure_path}/fractions_traffic_light_leiden.png", scale=3)
-        fig.write_image(f"{figure_path}/fractions_traffic_light_leiden.pdf", scale=3)
+            if ( html ):
+                fig.write_html(f"{figure_path}/fractions_traffic_light_leiden.html")
+            fig.write_image(f"{figure_path}/fractions_traffic_light_leiden.png", scale=3)
+            fig.write_image(f"{figure_path}/fractions_traffic_light_leiden.pdf", scale=3)
 
         # Then a fraction plot (like cell type fractions), x-axis = cell type, y=traffic light factions
         ctf_celltype_tl = analysis_funcs.create_fraction_df(
@@ -815,6 +788,51 @@ def celltype_cluster_analysis(
         fig.write_image(f"{figure_path}/fractions_traffic_light_celltype.pdf", scale=3)
 
         timer.stop()
+
+    ####################################################################################################################
+    # metadata
+    ####################################################################################################################
+    print("[NOTE] Generate metadata json files")
+    timer.start()
+
+    if ( not just_filtering ):
+
+        # Read in sdata.attrs (bounding boxes) and write it into the adata.uns as metadata
+        if ( subdir == 'overview' ):
+            hqr_metadata_dic = dict()
+            for modality in ['hqcr', 'hqpr', 'hqtr']:
+                metadata_file = ""
+
+                if ( modality == 'hqcr' ):
+                    metadata_path = f"{base_figure_path}/{modality}/hqcr_ident/"
+                    metadata_file = f"{metadata_path}/{modality}.json"
+                    if ( os.path.exists(metadata_file)):
+                        with open(metadata_file, "r") as f:
+                            metadata_json = json.load(f)
+                        hqr_metadata_dic['hqcr'] = metadata_json
+
+                if ( modality == 'hqpr' ):
+                    for staining in stainings:
+                        metadata_path = f"{base_figure_path}/{modality}/hqpr_bounding_box/{staining}/"
+                        metadata_file = f"{metadata_path}/{modality}s_{staining}.txt"
+                        if ( os.path.exists(metadata_file)):
+                            with open(metadata_file, "r") as f:
+                                content = f.read()
+                                metadata_list = ast.literal_eval(content)
+                            hqr_metadata_dic[f'{modality}_{staining}'] = metadata_list
+
+                if ( modality == 'hqtr' ):
+                    metadata_path = f"{base_figure_path}/{modality}/hqtr_bounding_box/"
+                    metadata_file = f"{metadata_path}/{modality}s.txt"
+                    if ( os.path.exists(metadata_file)):
+                        with open(metadata_file, "r") as f:
+                            content = f.read()
+                            metadata_list = ast.literal_eval(content)
+                        hqr_metadata_dic[f'{modality}'] = metadata_list
+
+            # Update instead of overwrite, else pca/umap/colors in uns are lost.
+            sdata['table'].uns.update(hqr_metadata_dic)
+    timer.stop()
 
     ####################################################################################################################
     # Write out annotated .h5ad

@@ -34,6 +34,7 @@ class Args:
         self.resolution = 'scale0'
         self.ncelltypes = 20 if kwargs['dev_test'] else None
         self.check_geometries = True if kwargs['step'] == 'all' or kwargs['step'] == 'generalqc' else False
+        self.unsup_clust_for_analysis = kwargs['unsup_clust_for_analysis']
 
         if kwargs['dev_test'] or kwargs['step'] == 'unittest':
             self.nthreads = 8

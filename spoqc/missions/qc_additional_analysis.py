@@ -27,6 +27,7 @@ def run_qc_additional_analysis(enterprise):
                     enterprise.args.canorm,
                     enterprise.args.cluster_celltype,
                     enterprise.hqcr_metricset.metricset,
+                    unsup_clustering=enterprise.args.unsup_clust_for_analysis,
             )
             helperfuncs.sort_files(f'{enterprise.args.output_dir}/analysis/overview', 'prefix', ['res.txt', 'done.txt'])
             print(f"[finish] {enterprise.args.step}")
@@ -49,6 +50,7 @@ def run_qc_additional_analysis(enterprise):
                     enterprise.args.canorm,
                     enterprise.args.cluster_celltype,
                     enterprise.hqcr_metricset.metricset,
+                    unsup_clustering=True,
             )
             helperfuncs.sort_files(f'{enterprise.args.output_dir}/analysis/cluster', 'prefix', ['res.txt', 'done.txt'])
             print(f"[finish] {enterprise.args.step}")
